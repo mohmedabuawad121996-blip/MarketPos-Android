@@ -429,6 +429,36 @@ public final class Ops {
         v.cancelled = true; Store.save();
     }
 
+    /** تعديل سند: المبلغ والمحفظة والتاريخ والملاحظات. قيود السند القديمة تُستبدل بقيود جديدة في الصندوق ودفتر الحساب */
+    public static void editVoucher(Voucher v, double amount, long wallet, String notes, LocalDateTime date) {
+        if (v.cancelled) throw new OpException("لا يمكن تعديل سند ملغى");
+        if (amount <= 0) throw new OpException("أدخل مبلغاً صحيحاً");
+        if (!License.canOperate()) throw new OpException("انتهت الفترة التجريبية. يرجى تفعيل البرنامج");
+        amount = Ui.r(amount);
+        Wallet w = db().wallet(wallet);
+        if (w == null) throw new OpException("اختر محفظة صحيحة");
+        if (wallet != v.walletId && ("كليك".equals(w.type) || !w.active)) throw new OpException("لا يمكن نقل السند إلى هذه المحفظة");
+        if (v.invoiceId != 0) { Invoice inv = db().invoice(v.invoiceId);
+            if (inv != null && Ui.r(amount, 3) > rawRemaining(inv) + v.amount + 0.0005)
+                throw new OpException("المبلغ أكبر من المتبقي من الفاتورة رقم " + inv.no + " (" + Ui.m(Math.max(0, rawRemaining(inv) + v.amount)) + ")"); }
+        String ref = v.in ? "RECEIPT" : "PAYMENT";
+        // الأرصدة بعد حذف القيود القديمة: لا يجوز أن يصبح الصندوق سالباً بسبب التعديل
+        double oldWalletAfterRemoval = walletBalance(v.walletId) - (v.in ? v.amount : -v.amount);
+        if (v.in && oldWalletAfterRemoval < -0.0005 && !db().getB("allowNegativeCash", false))
+            throw new OpException("لا يمكن تعديل السند: مبلغه صُرف من المحفظة، وسيصبح رصيدها سالباً (" + Ui.m(oldWalletAfterRemoval) + ")");
+        double base = wallet == v.walletId ? oldWalletAfterRemoval : walletBalance(wallet);
+        if (!v.in && base < amount - 0.0005 && !db().getB("allowNegativeCash", false))
+            throw new OpException("رصيد المحفظة غير كافٍ (" + Ui.m(base) + ")");
+        final long vid = v.id;
+        db().ledger.removeIf(l -> l.refId == vid && ref.equals(l.ref));
+        db().cash.removeIf(c -> c.refId == vid && ref.equals(c.ref));
+        v.amount = amount; v.walletId = wallet; v.notes = notes == null ? "" : notes; v.date = date == null ? v.date : date;
+        String note = (v.in ? "سند قبض" : "سند صرف") + " رقم " + v.no + (v.notes.trim().isEmpty() ? "" : " - " + v.notes);
+        cash(wallet, v.in ? amount : -amount, ref, v.id, note, v.date);
+        ledger(v.partyKind, v.partyId, v.in ? 0 : amount, v.in ? amount : 0, ref, v.id, note, v.date);
+        Store.save();
+    }
+
     public static void setOpening(Party p, double amount) { setOpeningNoPersist(p, amount); Store.save(); }
     static void setOpeningNoPersist(Party p, double amount) {
         db().ledger.removeIf(l -> l.partyId == p.id && l.partyKind == p.kind && l.ref.equals("OPEN"));
